@@ -104,6 +104,15 @@ comercial.
 backup automático nem PITR. O restore sintético prova a capacidade de
 exportação/restauração, não garante backup contínuo de produção. A decisão
 precisa equilibrar custo, RPO/RTO, residência de dados e continuidade.
+
+**Evidência de continuidade em 02/12/2026:** o export lógico da aplicação
+publicou um artefato de banco/Auth cifrado com retenção de 30 dias após a
+rotação do token. A sequência anterior de falhas no Actions demonstrou que
+configurar o agendamento é insuficiente para garantir a janela de recuperação.
+A ADR-007 rege a disponibilidade inicial no Free/Ohio. A operação paga segue
+condicionada ao aceite desta decisão e à prova atual de backup e recuperação
+do banco, do Auth e dos objetos de Storage.
+
 **Decisão proposta:** antes do primeiro cliente pagante, contratar Supabase Pro
 em Ohio (US$ 25/mês, backup diário com retenção de 7 dias) e manter export
 manual periódico off-site. PITR (US$ 100/mês por 7 dias, RPO de até 2 minutos)

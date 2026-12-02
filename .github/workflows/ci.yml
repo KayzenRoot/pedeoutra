@@ -45,6 +45,7 @@ jobs:
       - run: npm run test:db
       - run: npm run test:postgrest
       - run: npm run test:restore
+      - run: node --test scripts/test-backup-product-images.mjs
 
   edge:
     name: Edge Functions typecheck

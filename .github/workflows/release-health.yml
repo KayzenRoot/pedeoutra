@@ -1,8 +1,7 @@
 name: Release health
 
 # Alerta mínimo: falha aqui deixa o workflow vermelho e notifica os watchers do
-# repositório. Cobre Pages, Auth, webhook (token inválido deve dar 401) e
-# reconciliador. Não cria cobranças nem altera assinaturas.
+# repositório. Cobre backup, Pages, Auth, webhook e reconciliador.
 on:
   schedule:
     - cron: '17 */6 * * *'
@@ -10,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-health
@@ -70,3 +70,23 @@ jobs:
             -H "x-reconcile-token: $BILLING_RECONCILE_TOKEN" \
             --data '{}' >/dev/null
           echo "Reconcile OK"
+
+      - name: Backup agendado recente
+        if: (success() || failure()) && github.repository == 'KayzenRoot/pedeoutra' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last_backup=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/backup.yml/runs?event=schedule&status=success&branch=main&per_page=1" \
+            --jq '.workflow_runs[0].run_started_at // empty')
+          if [[ -z "$last_backup" ]]; then
+            echo "::error::Nenhum backup agendado bem-sucedido na main."
+            exit 1
+          fi
+          age=$(( $(date -u +%s) - $(date -u -d "$last_backup" +%s) ))
+          if (( age < 0 || age > 86400 )); then
+            echo "::error::O último backup agendado está fora da janela de 24 horas."
+            exit 1
+          fi
+          echo "Backup agendado dentro da janela de 24 horas."
