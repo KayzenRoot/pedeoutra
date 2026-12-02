@@ -7,8 +7,11 @@ import { pathToFileURL } from 'node:url'
 
 const BUCKET = 'product-images'
 const MAX_OBJECT_BYTES = 5 * 1024 * 1024
+const DOWNLOAD_BATCH_SIZE = 4
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const IMAGE_EXTENSION = /\.(?:jpg|jpeg|png|webp)$/
+const COPY_END = String.raw`\.`
+const COPY_NULL = String.raw`\N`
 
 class BackupError extends Error {}
 
@@ -27,53 +30,57 @@ async function request(fetchApi, url, options, operation) {
   return response
 }
 
-async function getObjectInventory(fetchStorage, listUrl, headers, pageSize) {
-  const prefixes = ['']
+async function* listDirectory({ fetchStorage, listUrl, headers, pageSize }, prefix) {
+  for (let offset = 0; ; offset += pageSize) {
+    const response = await request(fetchStorage, listUrl, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ prefix, limit: pageSize, offset, sortBy: { column: 'name', order: 'asc' } }),
+    }, 'Listagem de Storage')
+    const entries = await response.json()
+    if (!Array.isArray(entries) || entries.length > pageSize) {
+      throw new BackupError('Listagem de Storage retornou um inventário inválido.')
+    }
+    yield* entries
+    if (entries.length < pageSize) return
+  }
+}
+
+function storageObjectRevision(entry) {
+  const eTag = entry.metadata.eTag
+  if (typeof eTag === 'string' && eTag.trim()) return eTag
+  const updatedAt = entry.updated_at
+  if (typeof updatedAt === 'string' && Number.isFinite(Date.parse(updatedAt))) return updatedAt
+  throw new BackupError('Objeto de Storage sem identificação de versão.')
+}
+
+function addInventoryEntry(entry, prefix, prefixes, objects) {
+  const name = entry?.name
+  if (typeof name !== 'string') throw new BackupError('Listagem de Storage retornou um nome inválido.')
+  const depth = prefix ? prefix.split('/').length : 0
+  const path = prefix ? `${prefix}/${name}` : name
+  if (depth < 2 && entry.id === null && UUID.test(name)) {
+    if (prefixes.has(path)) throw new BackupError('Listagem de Storage repetiu um diretório.')
+    prefixes.add(path)
+    return
+  }
+  const extension = name.match(IMAGE_EXTENSION)?.[0]
+  if (depth !== 2 || !entry.id || !extension || !UUID.test(name.slice(0, -extension.length))) {
+    throw new BackupError('Caminho de Storage incompatível com o catálogo.')
+  }
+  const size = entry.metadata?.size
+  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_OBJECT_BYTES || objects.has(path)) {
+    throw new BackupError('Tamanho ou duplicidade inválida no inventário de Storage.')
+  }
+  objects.set(path, { size, revision: storageObjectRevision(entry) })
+}
+
+async function getObjectInventory(listing) {
+  const prefixes = new Set([''])
   const objects = new Map()
   for (const prefix of prefixes) {
-    const depth = prefix ? prefix.split('/').length : 0
-    for (let offset = 0; ; offset += pageSize) {
-      const response = await request(fetchStorage, listUrl, {
-        method: 'POST',
-        headers: { ...headers, 'content-type': 'application/json' },
-        body: JSON.stringify({ prefix, limit: pageSize, offset, sortBy: { column: 'name', order: 'asc' } }),
-      }, 'Listagem de Storage')
-      const entries = await response.json()
-      if (!Array.isArray(entries) || entries.length > pageSize) {
-        throw new BackupError('Listagem de Storage retornou um inventário inválido.')
-      }
-      for (const entry of entries) {
-        if (typeof entry?.name !== 'string') {
-          throw new BackupError('Listagem de Storage retornou um nome inválido.')
-        }
-        const name = entry.name
-        const path = prefix ? `${prefix}/${name}` : name
-        if (depth < 2 && entry.id === null && UUID.test(name)) {
-          if (prefixes.includes(path)) throw new BackupError('Listagem de Storage repetiu um diretório.')
-          prefixes.push(path)
-          continue
-        }
-        const extension = name.match(IMAGE_EXTENSION)?.[0]
-        if (depth !== 2 || !entry.id || !extension || !UUID.test(name.slice(0, -extension.length))) {
-          throw new BackupError('Caminho de Storage incompatível com o catálogo.')
-        }
-        const size = entry.metadata?.size
-        if (!Number.isSafeInteger(size) || size < 1 || size > MAX_OBJECT_BYTES || objects.has(path)) {
-          throw new BackupError('Tamanho ou duplicidade inválida no inventário de Storage.')
-        }
-        const eTag = entry.metadata.eTag
-        const updatedAt = entry.updated_at
-        let revision
-        if (typeof eTag === 'string' && eTag.trim()) {
-          revision = eTag
-        } else if (typeof updatedAt === 'string' && Number.isFinite(Date.parse(updatedAt))) {
-          revision = updatedAt
-        } else {
-          throw new BackupError('Objeto de Storage sem identificação de versão.')
-        }
-        objects.set(path, { size, revision })
-      }
-      if (entries.length < pageSize) break
+    for await (const entry of listDirectory(listing, prefix)) {
+      addInventoryEntry(entry, prefix, prefixes, objects)
     }
   }
   return objects
@@ -99,19 +106,33 @@ export async function readProductImageReferences(dumpFile) {
         }
         continue
       }
-      if (line === '\\.') return paths
+      if (line === COPY_END) return paths
       const fields = line.split('\t')
-      if (fields.length !== columns.length || !fields[photo] || fields[photo] === '\\N') {
+      if (fields.length !== columns.length || !fields[photo] || fields[photo] === COPY_NULL) {
         throw new BackupError('Referência de mídia inválida no dump.')
       }
       paths.add(fields[photo])
-      if (fields[thumb] !== '\\N') paths.add(fields[thumb])
+      if (fields[thumb] !== COPY_NULL) paths.add(fields[thumb])
     }
     throw new BackupError('O inventário de fotos do dump está incompleto.')
   } finally {
     lines.close()
     input.destroy()
   }
+}
+
+async function downloadStorageObject({ fetchStorage, storageUrl, headers, bucketDirectory }, path, expectedSize) {
+  const segments = path.split('/')
+  const objectUrl = `${storageUrl}/authenticated/${BUCKET}/${segments.map(encodeURIComponent).join('/')}`
+  const response = await request(fetchStorage, objectUrl, { method: 'GET', headers }, 'Download de Storage')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (bytes.length !== expectedSize) {
+    throw new BackupError('Tamanho do objeto mudou durante o backup.')
+  }
+  const file = join(bucketDirectory, ...segments)
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  await writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
+  return { path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
 }
 
 export async function backupProductImages({
@@ -125,29 +146,28 @@ export async function backupProductImages({
   const storageUrl = `${apiOrigin}/storage/v1/object`
   const listUrl = `${storageUrl}/list/${BUCKET}`
   const headers = { authorization: `Bearer ${serviceRoleKey}`, apikey: serviceRoleKey }
-  const inventory = await getObjectInventory(fetchStorage, listUrl, headers, pageSize)
+  const listing = { fetchStorage, listUrl, headers, pageSize }
+  const inventory = await getObjectInventory(listing)
   for (const path of requiredPaths) {
     if (!inventory.has(path)) throw new BackupError('Foto referenciada pelo banco está ausente no Storage.')
   }
   const bucketDirectory = join(backupDirectory, BUCKET)
   await mkdir(bucketDirectory, { mode: 0o700 })
+  const download = { fetchStorage, storageUrl, headers, bucketDirectory }
+  const paths = [...inventory.keys()].sort((first, second) => first.localeCompare(second, 'en'))
   const objects = []
-  for (const path of [...inventory.keys()].sort()) {
-    const segments = path.split('/')
-    const objectUrl = `${storageUrl}/authenticated/${BUCKET}/${segments.map(encodeURIComponent).join('/')}`
-    const response = await request(fetchStorage, objectUrl, { method: 'GET', headers }, 'Download de Storage')
-    const bytes = Buffer.from(await response.arrayBuffer())
-    if (bytes.length !== inventory.get(path).size) {
-      throw new BackupError('Tamanho do objeto mudou durante o backup.')
+  for (let offset = 0; offset < paths.length; offset += DOWNLOAD_BATCH_SIZE) {
+    const batch = paths.slice(offset, offset + DOWNLOAD_BATCH_SIZE)
+    const results = await Promise.allSettled(batch.map((path) => {
+      return downloadStorageObject(download, path, inventory.get(path).size)
+    }))
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason
+      objects.push(result.value)
     }
-
-    const file = join(bucketDirectory, ...segments)
-    await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    await writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
-    objects.push({ path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
   }
 
-  const finalInventory = await getObjectInventory(fetchStorage, listUrl, headers, pageSize)
+  const finalInventory = await getObjectInventory(listing)
   const changed = objects.some(({ path, bytes }) => {
     const current = finalInventory.get(path)
     return current?.size !== bytes || current.revision !== inventory.get(path).revision

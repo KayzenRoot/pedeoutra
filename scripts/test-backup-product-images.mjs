@@ -134,8 +134,8 @@ test('valida a cobertura das fotos da tabela product_images do dump', async (t) 
   const rows = [
     'COPY "public"."product_images" ("id", "thumb_path", "storage_path") FROM stdin;',
     `row-1\t${thumbPath}\t${photoPath}`,
-    `row-2\t\\N\t${missingPath}`,
-    '\\.',
+    ['row-2', String.raw`\N`, missingPath].join('\t'),
+    String.raw`\.`,
   ]
   await writeFile(dump, `${rows.join('\n')}\n`)
   const references = await readProductImageReferences(dump)
