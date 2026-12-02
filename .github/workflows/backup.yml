@@ -2,7 +2,7 @@ name: Production backup
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '27 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -14,16 +14,19 @@ concurrency:
 
 jobs:
   backup:
+    if: github.repository == 'KayzenRoot/pedeoutra' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@1dedf2c611547ede7232d26866dd3c56ab903bbb # v1.7.3
         with:
-          version: latest
+          version: 3.5.0
 
       - name: Link production project
         env:
@@ -37,32 +40,47 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          mkdir -p backup
-          supabase db dump --linked --file backup/schema.sql
-          supabase db dump --linked --schema auth --file backup/auth-schema.sql
-          supabase db dump --linked --data-only --file backup/data.sql
-          test -s backup/schema.sql
-          test -s backup/auth-schema.sql
-          test -s backup/data.sql
+          umask 077
+          backup_dir="$RUNNER_TEMP/pedeoutra-backup/backup"
+          mkdir -p "$backup_dir"
+          supabase db dump --linked --file "$backup_dir/schema.sql"
+          supabase db dump --linked --schema auth --file "$backup_dir/auth-schema.sql"
+          supabase db dump --linked --data-only --use-copy \
+            --exclude storage.objects --exclude storage.buckets_vectors --exclude storage.vector_indexes \
+            --file "$backup_dir/data.sql"
+          test -s "$backup_dir/schema.sql"
+          test -s "$backup_dir/auth-schema.sql"
+          test -s "$backup_dir/data.sql"
+
+      - name: Download and verify product images
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: node scripts/backup-product-images.mjs waygtbclkxklexnabwvj "$RUNNER_TEMP/pedeoutra-backup/backup"
 
       - name: Encrypt backup
         env:
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           set -euo pipefail
-          tar -czf backup.tar.gz backup
-          gpg --symmetric --cipher-algo AES256 --batch --yes \
-            --passphrase "$BACKUP_PASSPHRASE" \
-            -o backup.tar.gz.gpg backup.tar.gz
+          umask 077
+          test -n "$BACKUP_PASSPHRASE"
+          cd "$RUNNER_TEMP/pedeoutra-backup"
+          tar -czf - backup | gpg --symmetric --cipher-algo AES256 --batch \
+            --pinentry-mode loopback --passphrase-fd 3 -o backup.tar.gz.gpg 3<<<"$BACKUP_PASSPHRASE"
+          gpg --decrypt --batch --pinentry-mode loopback --passphrase-fd 3 \
+            backup.tar.gz.gpg 3<<<"$BACKUP_PASSPHRASE" | tar -tzf - >/dev/null
           sha256sum backup.tar.gz.gpg > backup.tar.gz.gpg.sha256
-          rm -rf backup backup.tar.gz
 
       - name: Upload encrypted backup
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pedeoutra-backup-${{ github.run_id }}
           path: |
-            backup.tar.gz.gpg
-            backup.tar.gz.gpg.sha256
+            ${{ runner.temp }}/pedeoutra-backup/backup.tar.gz.gpg
+            ${{ runner.temp }}/pedeoutra-backup/backup.tar.gz.gpg.sha256
           retention-days: 30
           if-no-files-found: error
+
+      - name: Clean temporary backup files
+        if: always()
+        run: rm -rf -- "${RUNNER_TEMP:?}/pedeoutra-backup"
