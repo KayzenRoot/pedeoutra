@@ -61,7 +61,16 @@ async function getObjectInventory(fetchStorage, listUrl, headers, pageSize) {
         if (!Number.isSafeInteger(size) || size < 1 || size > MAX_OBJECT_BYTES || objects.has(path)) {
           throw new BackupError('Tamanho ou duplicidade inválida no inventário de Storage.')
         }
-        const revision = entry.metadata.eTag ?? entry.updated_at ?? entry.id
+        const eTag = entry.metadata.eTag
+        const updatedAt = entry.updated_at
+        let revision
+        if (typeof eTag === 'string' && eTag.trim()) {
+          revision = eTag
+        } else if (typeof updatedAt === 'string' && Number.isFinite(Date.parse(updatedAt))) {
+          revision = updatedAt
+        } else {
+          throw new BackupError('Objeto de Storage sem identificação de versão.')
+        }
         objects.set(path, { size, revision })
       }
       if (entries.length < pageSize) break

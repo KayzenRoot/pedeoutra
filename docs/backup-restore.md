@@ -90,24 +90,27 @@ gpg --decrypt --batch --pinentry-mode loopback --passphrase-fd 3 \
 ```
 
 Depois seguir a seção “Restore (ambiente isolado)”. O backup lógico diário
-**não substitui PITR**: RPO de até 24h, não 2 minutos. Para lançamento pago com
-garantia de continuidade, manter ADR-009/Pro como decisão separada.
+tem janela nominal de 24 horas. A idade do último backup recuperável é a
+evidência da perda potencial, inclusive quando um agendamento atrasa ou falha.
+A decisão de continuidade para lançamento pago segue na ADR-009.
 
-## Export manual (quando aprovado)
+## Backup manual (quando aprovado)
 
-Pré-requisitos: `SUPABASE_DB_PASSWORD` no ambiente, projeto linkado e destino
-off-site criptografado. Nunca versionar o dump.
+Confirmar o SHA do workflow homologado na `main` e o destino off-site
+autorizado. A versão anterior à inclusão de Storage gera backup lógico
+de banco e Auth. Após a homologação da versão com Storage, o mesmo disparo
+inclui as fotos e o manifesto.
 
 ```bash
-supabase db dump --linked -f "backup-$(date +%Y%m%d).sql"
+gh workflow run backup.yml --repo KayzenRoot/pedeoutra --ref main
 ```
 
-Procedimento:
-1. Gerar o dump em horário de baixa atividade.
-2. Criptografar e armazenar off-site com retenção definida.
-3. Registrar data, tamanho, hash SHA-256 e operador.
-4. Testar restore trimestral em projeto isolado.
-5. Excluir dumps além da retenção aprovada.
+1. Disparar o workflow em horário de baixa atividade e registrar o ID do run.
+2. Confirmar que o run terminou com sucesso. Baixar o artefato pelo ID e
+   verificar o SHA-256 antes de guardar a cópia cifrada no destino aprovado.
+3. Registrar data, tamanho, SHA-256, operador e retenção.
+4. Testar a restauração trimestralmente em ambiente isolado.
+5. Excluir as cópias conforme a retenção aprovada.
 
 ## Restore (ambiente isolado)
 

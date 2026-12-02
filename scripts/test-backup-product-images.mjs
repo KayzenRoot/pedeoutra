@@ -17,10 +17,10 @@ const photo = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
 const thumb = Buffer.from('RIFF0000WEBPfixture')
 const bucketPath = '/storage/v1/object'
 const folder = (name) => ({ name, id: null, metadata: null })
-const file = (name, size) => ({ name, id: name, metadata: { size } })
+const file = (name, size) => ({ name, id: name, metadata: { size, eTag: name } })
 const fixtureKey = 'test-only-storage-key'
 
-function storageFixture({ root = [folder(organization)], failDownload = false, changedPhoto = false } = {}) {
+function storageFixture({ root = [folder(organization)], failDownload = false, changedPhoto = false, missingRevision = false } = {}) {
   const calls = []
   const contents = new Map([[photoPath, photo], [thumbPath, thumb]])
   let photoListCount = 0
@@ -39,6 +39,7 @@ function storageFixture({ root = [folder(organization)], failDownload = false, c
         photoListCount += 1
         photoEntry.metadata.eTag = changedPhoto && photoListCount > 1 ? 'modified' : 'original'
       }
+      if (missingRevision) delete photoEntry.metadata.eTag
       const entries = {
         '': root,
         [organization]: [folder(product)],
@@ -117,6 +118,12 @@ test('interrompe se um objeto desaparecer entre a listagem e o download', async 
 test('interrompe se uma foto mudar sem alteração de tamanho', async (t) => {
   const { directory, backup } = await backupFixture(t, { changedPhoto: true })
   await assert.rejects(backup, /Inventário de Storage mudou/)
+  await assert.rejects(readFile(join(directory, 'storage-manifest.json')), { code: 'ENOENT' })
+})
+
+test('interrompe se Storage não informar uma versão verificável', async (t) => {
+  const { directory, backup } = await backupFixture(t, { missingRevision: true })
+  await assert.rejects(backup, /Objeto de Storage sem identificação de versão/)
   await assert.rejects(readFile(join(directory, 'storage-manifest.json')), { code: 'ENOENT' })
 })
 

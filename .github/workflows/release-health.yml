@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: release-health
@@ -73,13 +72,11 @@ jobs:
 
       - name: Backup agendado recente
         if: (success() || failure()) && github.repository == 'KayzenRoot/pedeoutra' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          last_backup=$(gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/backup.yml/runs?event=schedule&status=success&branch=main&per_page=1" \
-            --jq '.workflow_runs[0].run_started_at // empty')
+          last_backup=$(curl --fail --silent --show-error --retry 3 --retry-delay 5 --max-time 20 \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/backup.yml/runs?event=schedule&status=success&branch=main&per_page=1" \
+            | jq -r '.workflow_runs[0].run_started_at // empty')
           if [[ -z "$last_backup" ]]; then
             echo "::error::Nenhum backup agendado bem-sucedido na main."
             exit 1
